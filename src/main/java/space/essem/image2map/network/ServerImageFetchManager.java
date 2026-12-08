@@ -33,6 +33,18 @@ public final class ServerImageFetchManager {
     private ServerImageFetchManager() {
     }
 
+    public static int clampedMaxUploadBytes() {
+        return clamp(Image2Map.CONFIG.maxClientUploadBytes, MIN_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+    }
+
+    public static CompletableFuture<BufferedImage> registerClientInitiatedUpload(
+            ServerPlayer player,
+            UUID requestId
+    ) {
+        int maxUploadBytes = clampedMaxUploadBytes();
+        return registerPendingFetch(player.getUUID(), requestId, maxUploadBytes).future;
+    }
+
     public static CompletableFuture<BufferedImage> requestFromClient(
             ServerPlayer player,
             String url,
@@ -41,7 +53,27 @@ public final class ServerImageFetchManager {
     ) {
         UUID playerUuid = player.getUUID();
         UUID requestId = UUID.randomUUID();
-        int maxUploadBytes = clamp(Image2Map.CONFIG.maxClientUploadBytes, MIN_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+        int maxUploadBytes = clampedMaxUploadBytes();
+        PendingFetch newFetch = registerPendingFetch(playerUuid, requestId, maxUploadBytes);
+
+        try {
+            ServerPlayNetworking.send(player, new FetchImageRequestPayload(
+                    requestId,
+                    url,
+                    targetWidth,
+                    targetHeight,
+                    Image2Map.CONFIG.maxSize,
+                    maxUploadBytes
+            ));
+        } catch (Throwable t) {
+            removeIfMatch(requestId, playerUuid);
+            newFetch.future.completeExceptionally(t);
+        }
+
+        return newFetch.future;
+    }
+
+    private static PendingFetch registerPendingFetch(UUID playerUuid, UUID requestId, int maxUploadBytes) {
         int timeoutSeconds = clamp(Image2Map.CONFIG.clientFetchTimeoutSeconds, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS);
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
 
@@ -60,21 +92,7 @@ public final class ServerImageFetchManager {
             previousFetch.future.completeExceptionally(new IllegalStateException("Cancelled by a newer image request"));
         }
 
-        try {
-            ServerPlayNetworking.send(player, new FetchImageRequestPayload(
-                    requestId,
-                    url,
-                    targetWidth,
-                    targetHeight,
-                    Image2Map.CONFIG.maxSize,
-                    maxUploadBytes
-            ));
-        } catch (Throwable t) {
-            removeIfMatch(requestId, playerUuid);
-            newFetch.future.completeExceptionally(t);
-        }
-
-        return newFetch.future;
+        return newFetch;
     }
 
     public static void handleChunk(ServerPlayer player, ImageChunkPayload payload) {

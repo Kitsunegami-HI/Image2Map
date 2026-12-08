@@ -1,9 +1,8 @@
 package space.essem.image2map.renderer;
 
 import java.awt.Graphics2D;
-import java.awt.Image;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferByte;
 import java.util.ArrayList;
 import java.util.List;
 import eu.pb4.mapcanvas.api.core.CanvasColor;
@@ -30,12 +29,32 @@ import space.essem.image2map.Image2Map.DitherMode;
 import space.essem.image2map.ImageData;
 
 public class MapRenderer {
+    public static BufferedImage resize(BufferedImage image, int width, int height) {
+        if (image.getWidth() == width && image.getHeight() == height && image.getType() == BufferedImage.TYPE_INT_ARGB) {
+            return image;
+        }
+        BufferedImage resized = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = resized.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.drawImage(image, 0, 0, width, height, null);
+        } finally {
+            g.dispose();
+        }
+        return resized;
+    }
+
     public static CanvasImage render(BufferedImage image, DitherMode mode, int width, int height) {
-        Image resizedImage = image.getScaledInstance(width, height, Image.SCALE_DEFAULT);
-        BufferedImage resized = convertToBufferedImage(resizedImage);
+        return render(image, mode, width, height, ColorAdjustments.IDENTITY);
+    }
+
+    public static CanvasImage render(BufferedImage image, DitherMode mode, int width, int height, ColorAdjustments adjustments) {
+        BufferedImage resized = resize(image, width, height);
+        BufferedImage adjusted = adjustments != null ? adjustments.apply(resized) : resized;
         return switch (mode) {
-            case NONE -> CanvasImage.from(resized);
-            case FLOYD -> CanvasImage.fromWithFloydSteinbergDither(resized);
+            case NONE -> CanvasImage.from(adjusted);
+            case FLOYD -> CanvasImage.fromWithFloydSteinbergDither(adjusted);
         };
     }
 
@@ -79,14 +98,5 @@ public class MapRenderer {
         }
 
         return items;
-    }
-
-    private static BufferedImage convertToBufferedImage(Image image) {
-        BufferedImage newImage = new BufferedImage(image.getWidth(null), image.getHeight(null),
-                BufferedImage.TYPE_4BYTE_ABGR);
-        Graphics2D g = newImage.createGraphics();
-        g.drawImage(image, 0, 0, null);
-        g.dispose();
-        return newImage;
     }
 }

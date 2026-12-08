@@ -44,8 +44,10 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import space.essem.image2map.config.Image2MapConfig;
 import space.essem.image2map.gui.PreviewGui;
+import space.essem.image2map.network.CreateMapFromClientPayload;
 import space.essem.image2map.network.FetchImageRequestPayload;
 import space.essem.image2map.network.Image2MapNetworking;
+import space.essem.image2map.network.OpenClientGuiPayload;
 import space.essem.image2map.network.ServerImageFetchManager;
 import space.essem.image2map.renderer.MapRenderer;
 
@@ -87,6 +89,11 @@ public class Image2Map implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(literal("image2map")
                     .requires(FabricPermissionBridge.require(id("use"), PermissionLevel.byId(CONFIG.minPermLevel)))
+                    .executes(this::openGuiOrHelp)
+                    .then(literal("gui")
+                            .requires(FabricPermissionBridge.require(id("create"), true))
+                            .executes(this::openGuiOrHelp)
+                    )
                     .then(literal("create")
                             .requires(FabricPermissionBridge.require(id("create"), true))
                             .then(argument("width", IntegerArgumentType.integer(1, CONFIG.maxSize))
@@ -121,6 +128,7 @@ public class Image2Map implements ModInitializer {
                     )
                     .then(literal("preview")
                             .requires(FabricPermissionBridge.require(id("preview"), true))
+                            .executes(this::openGuiOrHelp)
                             .then(argument("path", StringArgumentType.greedyString())
                                     .executes(this::openPreview)
                             )
@@ -135,10 +143,37 @@ public class Image2Map implements ModInitializer {
         return Identifier.fromNamespaceAndPath("image2map", use);
     }
 
+    private int openGuiOrHelp(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+        CommandSourceStack source = context.getSource();
+        ServerPlayer player = source.getPlayerOrException();
+
+        if (ServerPlayNetworking.canSend(player, OpenClientGuiPayload.TYPE)) {
+            ServerPlayNetworking.send(player, new OpenClientGuiPayload(
+                    "",
+                    CONFIG.maxSize,
+                    ServerImageFetchManager.clampedMaxUploadBytes()
+            ));
+            return 1;
+        }
+
+        source.sendSuccess(() -> Component.literal("Usage: /image2map create [width height] <none|floyd> <url> or /image2map preview <url> (install Image2Map client mod for the visual GUI).")
+                .withStyle(ChatFormatting.YELLOW), false);
+        return 1;
+    }
+
     private int openPreview(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         CommandSourceStack source = context.getSource();
         ServerPlayer player = source.getPlayerOrException();
         String input = StringArgumentType.getString(context, "path");
+
+        if (CONFIG.preferClientFetch && isHttpUrl(input) && ServerPlayNetworking.canSend(player, OpenClientGuiPayload.TYPE)) {
+            ServerPlayNetworking.send(player, new OpenClientGuiPayload(
+                    input,
+                    CONFIG.maxSize,
+                    ServerImageFetchManager.clampedMaxUploadBytes()
+            ));
+            return 1;
+        }
 
         CompletableFuture<BufferedImage> future = resolveImage(source, input, 0, 0);
         if (future == null) {
@@ -404,17 +439,70 @@ public class Image2Map implements ModInitializer {
             int finalHeight = height;
             int finalWidth = width;
 
-            source.sendSuccess(() -> Component.literal("Converting into maps..."), false);
-
-            CompletableFuture.supplyAsync(() -> MapRenderer.render(image, mode, finalWidth, finalHeight)).thenAcceptAsync(mapImage -> {
-                var items = MapRenderer.toVanillaItems(mapImage, source.getLevel(), input);
-                giveToPlayer(player, items, input, finalWidth, finalHeight);
-                source.sendSuccess(() -> Component.literal("Done!"), false);
-            }, source.getServer());
+            renderAndGiveMap(source, player, image, mode, finalWidth, finalHeight, input);
             return null;
         }, source.getServer());
 
         return 1;
+    }
+
+    public static void handleClientGuiCreate(ServerPlayer player, CreateMapFromClientPayload payload) {
+        CommandSourceStack source = player.createCommandSourceStack();
+        boolean hasUsePerm = FabricPermissionBridge.require(id("use"), PermissionLevel.byId(CONFIG.minPermLevel)).test(source);
+        boolean hasCreatePerm = FabricPermissionBridge.require(id("create"), true).test(source);
+        if (!hasUsePerm || !hasCreatePerm) {
+            source.sendFailure(Component.literal("You do not have permission to create maps."));
+            return;
+        }
+
+        int width = payload.width();
+        int height = payload.height();
+        if (width < 1 || height < 1 || width > CONFIG.maxSize || height > CONFIG.maxSize) {
+            source.sendFailure(Component.literal("Map size must be between 1 and " + CONFIG.maxSize + " pixels."));
+            return;
+        }
+
+        String label = payload.label() == null || payload.label().isBlank() ? "client-upload" : payload.label().trim();
+        DitherMode mode = payload.dither() ? DitherMode.FLOYD : DitherMode.NONE;
+
+        source.sendSuccess(() -> Component.literal("Receiving image from client..."), false);
+        ServerImageFetchManager.registerClientInitiatedUpload(player, payload.requestId())
+                .handleAsync((image, ex) -> {
+                    Throwable unwrapped = unwrapException(ex);
+                    if (unwrapped instanceof TimeoutException) {
+                        source.sendSuccess(() -> Component.literal("Uploading of the image took too long!"), false);
+                        return null;
+                    } else if (unwrapped != null) {
+                        sendInvalidImageError(source, unwrapped);
+                        return null;
+                    }
+
+                    if (image == null) {
+                        source.sendSuccess(() -> Component.literal("That doesn't seem to be a valid image (unknown reason)!"), false);
+                        return null;
+                    }
+
+                    renderAndGiveMap(source, player, image, mode, width, height, label);
+                    return null;
+                }, source.getServer());
+    }
+
+    private static void renderAndGiveMap(
+            CommandSourceStack source,
+            ServerPlayer player,
+            BufferedImage image,
+            DitherMode mode,
+            int width,
+            int height,
+            String label
+    ) {
+        source.sendSuccess(() -> Component.literal("Converting into maps..."), false);
+
+        CompletableFuture.supplyAsync(() -> MapRenderer.render(image, mode, width, height)).thenAcceptAsync(mapImage -> {
+            var items = MapRenderer.toVanillaItems(mapImage, source.getLevel(), label);
+            giveToPlayer(player, items, label, width, height);
+            source.sendSuccess(() -> Component.literal("Done!"), false);
+        }, source.getServer());
     }
 
     private int createMapFromFolder(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {

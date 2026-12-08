@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import space.essem.image2map.network.FetchImageRequestPayload;
 import space.essem.image2map.network.ImageChunkPayload;
 import space.essem.image2map.network.ImageFetchErrorPayload;
+import space.essem.image2map.network.OpenClientGuiPayload;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -39,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Image2MapClient implements ClientModInitializer {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final AtomicInteger THREAD_ID = new AtomicInteger(1);
-    private static final ExecutorService FETCH_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
+    static final ExecutorService FETCH_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
         Thread thread = new Thread(runnable, "Image2Map-Client-Fetch-" + THREAD_ID.getAndIncrement());
         thread.setDaemon(true);
         return thread;
@@ -54,7 +55,14 @@ public class Image2MapClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ClientPlayNetworking.registerGlobalReceiver(FetchImageRequestPayload.TYPE, this::handleFetchRequest);
+        ClientPlayNetworking.registerGlobalReceiver(OpenClientGuiPayload.TYPE, this::handleOpenGui);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ACTIVE_REQUEST_ID.set(null));
+    }
+
+    private void handleOpenGui(OpenClientGuiPayload payload, ClientPlayNetworking.Context context) {
+        context.client().execute(() ->
+                context.client().setScreen(new Image2MapScreen(payload.initialUrl(), payload.maxSize(), payload.maxUploadBytes()))
+        );
     }
 
     private void handleFetchRequest(FetchImageRequestPayload payload, ClientPlayNetworking.Context context) {
@@ -109,7 +117,7 @@ public class Image2MapClient implements ClientModInitializer {
         });
     }
 
-    private static byte[] downloadImage(URI uri, long maxDownloadBytes) throws IOException, InterruptedException {
+    static byte[] downloadImage(URI uri, long maxDownloadBytes) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder()
                 .GET()
                 .uri(uri)
@@ -168,20 +176,23 @@ public class Image2MapClient implements ClientModInitializer {
         }
 
         BufferedImage prepared = needsResize ? scaleImage(image, outWidth, outHeight, image.getColorModel().hasAlpha()) : image;
+        return encodeForUpload(prepared, payload.maxUploadBytes());
+    }
 
+    static byte[] encodeForUpload(BufferedImage prepared, int maxUploadBytes) throws IOException {
         byte[] pngBytes = encodePng(prepared);
-        if (pngBytes.length <= payload.maxUploadBytes()) {
+        if (pngBytes.length <= maxUploadBytes) {
             return pngBytes;
         }
 
         BufferedImage opaque = ensureOpaqueRgb(prepared);
         byte[] jpegHigh = encodeJpeg(opaque, 0.90f);
-        if (jpegHigh != null && jpegHigh.length <= payload.maxUploadBytes()) {
+        if (jpegHigh != null && jpegHigh.length <= maxUploadBytes) {
             return jpegHigh;
         }
 
         byte[] jpegMedium = encodeJpeg(opaque, 0.75f);
-        if (jpegMedium != null && jpegMedium.length <= payload.maxUploadBytes()) {
+        if (jpegMedium != null && jpegMedium.length <= maxUploadBytes) {
             return jpegMedium;
         }
 
@@ -246,21 +257,24 @@ public class Image2MapClient implements ClientModInitializer {
     }
 
     private static void sendChunks(Minecraft client, UUID requestId, byte[] uploadBytes) {
-        int totalBytes = uploadBytes.length;
-        int chunkSize = ImageChunkPayload.MAX_CHUNK_BYTES;
-        int totalChunks = (totalBytes + chunkSize - 1) / chunkSize;
-
         client.execute(() -> {
             if (!isStillActive(requestId) || !ClientPlayNetworking.canSend(ImageChunkPayload.TYPE)) {
                 return;
             }
-            for (int index = 0; index < totalChunks; index++) {
-                int start = index * chunkSize;
-                int end = Math.min(totalBytes, start + chunkSize);
-                byte[] slice = Arrays.copyOfRange(uploadBytes, start, end);
-                ClientPlayNetworking.send(new ImageChunkPayload(requestId, index, totalChunks, totalBytes, slice));
-            }
+            sendChunksNow(requestId, uploadBytes);
         });
+    }
+
+    static void sendChunksNow(UUID requestId, byte[] uploadBytes) {
+        int totalBytes = uploadBytes.length;
+        int chunkSize = ImageChunkPayload.MAX_CHUNK_BYTES;
+        int totalChunks = (totalBytes + chunkSize - 1) / chunkSize;
+        for (int index = 0; index < totalChunks; index++) {
+            int start = index * chunkSize;
+            int end = Math.min(totalBytes, start + chunkSize);
+            byte[] slice = Arrays.copyOfRange(uploadBytes, start, end);
+            ClientPlayNetworking.send(new ImageChunkPayload(requestId, index, totalChunks, totalBytes, slice));
+        }
     }
 
     private static void sendError(Minecraft client, UUID requestId, String message) {
@@ -277,7 +291,7 @@ public class Image2MapClient implements ClientModInitializer {
         return requestId.equals(ACTIVE_REQUEST_ID.get());
     }
 
-    private static URI parseHttpUri(String input) {
+    static URI parseHttpUri(String input) {
         if (input == null || input.isBlank()) {
             return null;
         }

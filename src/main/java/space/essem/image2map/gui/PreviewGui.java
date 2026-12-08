@@ -3,6 +3,7 @@ package space.essem.image2map.gui;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
@@ -14,8 +15,10 @@ import eu.pb4.mapcanvas.api.core.CanvasColor;
 import eu.pb4.mapcanvas.api.core.CanvasImage;
 import eu.pb4.mapcanvas.api.font.DefaultFonts;
 import eu.pb4.mapcanvas.api.utils.CanvasUtils;
+import net.minecraft.ChatFormatting;
 import org.jetbrains.annotations.Nullable;
 import space.essem.image2map.Image2Map;
+import space.essem.image2map.renderer.ColorAdjustments;
 import space.essem.image2map.renderer.MapRenderer;
 
 import java.awt.image.BufferedImage;
@@ -40,6 +43,7 @@ public class PreviewGui extends MapGui {
     private int width;
     private int height;
     private boolean grid = true;
+    private ColorAdjustments colorAdjustments = ColorAdjustments.IDENTITY;
     private CompletableFuture<CanvasImage> imageProcessing;
 
     public PreviewGui(ServerPlayer player, BufferedImage image, String source, Image2Map.DitherMode ditherMode, int width, int height) {
@@ -70,7 +74,7 @@ public class PreviewGui extends MapGui {
         }));
 
         this.updateImage();
-
+        player.sendSystemMessage(Component.literal("Preview mode: /size <w> [h], /dither <floyd|none>, /brightness, /contrast, /saturation, /hue, /temp, /resetcolor, /grid, /save, /exit (or Ctrl+Q)").withStyle(ChatFormatting.GRAY));
     }
 
     protected void updateImage() {
@@ -86,7 +90,11 @@ public class PreviewGui extends MapGui {
                 this.imageProcessing.cancel(true);
             }
 
-            this.imageProcessing = CompletableFuture.supplyAsync(() ->  MapRenderer.render(this.sourceImage, this.ditherMode, this.width, this.height));
+            final var mode = this.ditherMode;
+            final var w = this.width;
+            final var h = this.height;
+            final var adj = this.colorAdjustments;
+            this.imageProcessing = CompletableFuture.supplyAsync(() -> MapRenderer.render(this.sourceImage, mode, w, h, adj));
             this.dirty = false;
         }
 
@@ -182,6 +190,46 @@ public class PreviewGui extends MapGui {
         this.draw();
     }
 
+    public void setBrightness(float value) {
+        this.colorAdjustments = this.colorAdjustments.withBrightness(value / 100f);
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void setContrast(float value) {
+        this.colorAdjustments = this.colorAdjustments.withContrast(value / 100f);
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void setSaturation(float value) {
+        this.colorAdjustments = this.colorAdjustments.withSaturation(value / 100f);
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void setHue(float degrees) {
+        this.colorAdjustments = this.colorAdjustments.withHue(degrees);
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void setTemperature(float value) {
+        this.colorAdjustments = this.colorAdjustments.withTemperature(value / 100f);
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void resetColors() {
+        this.colorAdjustments = ColorAdjustments.IDENTITY;
+        this.updateImage();
+        this.sendColorSummary();
+    }
+
+    public void sendColorSummary() {
+        this.player.sendSystemMessage(Component.literal(this.colorAdjustments.summary()).withStyle(ChatFormatting.AQUA));
+    }
+
     @Override
     public void executeCommand(String command) {
         try {
@@ -258,6 +306,64 @@ public class PreviewGui extends MapGui {
                     return 0;
                 })
         );
+
+        COMMANDS.register(literal("brightness")
+                .then(argument("value", FloatArgumentType.floatArg(-100f, 100f)).executes(x -> {
+                    x.getSource().setBrightness(FloatArgumentType.getFloat(x, "value"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("contrast")
+                .then(argument("value", FloatArgumentType.floatArg(-100f, 100f)).executes(x -> {
+                    x.getSource().setContrast(FloatArgumentType.getFloat(x, "value"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("saturation")
+                .then(argument("value", FloatArgumentType.floatArg(-100f, 100f)).executes(x -> {
+                    x.getSource().setSaturation(FloatArgumentType.getFloat(x, "value"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("hue")
+                .then(argument("degrees", FloatArgumentType.floatArg(-180f, 180f)).executes(x -> {
+                    x.getSource().setHue(FloatArgumentType.getFloat(x, "degrees"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("temp")
+                .then(argument("value", FloatArgumentType.floatArg(-100f, 100f)).executes(x -> {
+                    x.getSource().setTemperature(FloatArgumentType.getFloat(x, "value"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("warmth")
+                .then(argument("value", FloatArgumentType.floatArg(-100f, 100f)).executes(x -> {
+                    x.getSource().setTemperature(FloatArgumentType.getFloat(x, "value"));
+                    return 0;
+                }))
+        );
+
+        COMMANDS.register(literal("color")
+                .then(literal("reset").executes(x -> {
+                    x.getSource().resetColors();
+                    return 0;
+                }))
+                .executes(x -> {
+                    x.getSource().sendColorSummary();
+                    return 0;
+                })
+        );
+
+        COMMANDS.register(literal("resetcolor").executes(x -> {
+            x.getSource().resetColors();
+            return 0;
+        }));
     }
 
 }
