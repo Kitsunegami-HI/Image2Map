@@ -15,9 +15,13 @@ public class Image2MapConfig {
           .create();
 
   public boolean allowLocalFiles = false;
+  public boolean preferClientFetch = true;
+  public boolean allowServerFetchFallback = true;
 
   public int minPermLevel = 2;
   public int maxSize = 2048;
+  public int maxClientUploadBytes = 8 * 1024 * 1024;
+  public int clientFetchTimeoutSeconds = 30;
 
   public static Image2MapConfig loadOrCreateConfig() {
     try {
@@ -28,10 +32,28 @@ public class Image2MapConfig {
         String json = IOUtils.toString(new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8));
 
         config = GSON.fromJson(json, Image2MapConfig.class);
+        if (config == null) {
+          config = new Image2MapConfig();
+        }
       } else {
         config = new Image2MapConfig();
       }
 
+      if (config.maxClientUploadBytes < 64 * 1024) {
+        config.maxClientUploadBytes = 64 * 1024;
+      } else if (config.maxClientUploadBytes > 32 * 1024 * 1024) {
+        config.maxClientUploadBytes = 32 * 1024 * 1024;
+      }
+
+      if (config.clientFetchTimeoutSeconds < 5) {
+        config.clientFetchTimeoutSeconds = 5;
+      } else if (config.clientFetchTimeoutSeconds > 120) {
+        config.clientFetchTimeoutSeconds = 120;
+      }
+
+      if (config.maxSize <= 0) {
+        config.maxSize = 2048;
+      }
 
       saveConfig(config);
       return config;
