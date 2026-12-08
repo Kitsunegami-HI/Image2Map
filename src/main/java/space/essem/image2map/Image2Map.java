@@ -12,6 +12,7 @@ import eu.pb4.sgui.api.SguiUtils;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
@@ -27,6 +28,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -45,15 +47,15 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import space.essem.image2map.config.Image2MapConfig;
 import space.essem.image2map.gui.PreviewGui;
+import space.essem.image2map.network.FetchImageRequestPayload;
+import space.essem.image2map.network.Image2MapNetworking;
+import space.essem.image2map.network.ServerImageFetchManager;
 import space.essem.image2map.renderer.MapRenderer;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.IOException;
 import java.net.URI;
-import java.net.URL;
-import java.net.URLConnection;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -63,12 +65,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
-import java.time.temporal.TemporalUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
@@ -84,6 +86,9 @@ public class Image2Map implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        Image2MapNetworking.registerPayloads();
+        Image2MapNetworking.registerServerReceivers();
+
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(literal("image2map")
                     .requires(FabricPermissionBridge.require(id("use"), PermissionLevel.byId(CONFIG.minPermLevel)))
@@ -149,22 +154,21 @@ public class Image2Map implements ModInitializer {
 
     private int openPreview(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         CommandSourceStack source = context.getSource();
+        ServerPlayer player = source.getPlayerOrException();
         String input = StringArgument.getString(context, "path");
 
-        source.sendSuccess(() -> Component.literal("Getting image..."), false);
+        CompletableFuture<BufferedImage> future = resolveImage(source, input, 0, 0);
+        if (future == null) {
+            return 0;
+        }
 
-        getImage(input).orTimeout(30, TimeUnit.SECONDS).handleAsync((image, ex) -> {
-            if (ex instanceof TimeoutException) {
+        future.handleAsync((image, ex) -> {
+            Throwable unwrapped = unwrapException(ex);
+            if (unwrapped instanceof TimeoutException) {
                 source.sendSuccess(() -> Component.literal("Downloading or reading of the image took too long!"), false);
                 return null;
-            } else if (ex != null) {
-                if (ex instanceof RuntimeException ru && ru.getCause() != null) {
-                    ex = ru.getCause();
-                }
-
-                Throwable finalEx = ex;
-                source.sendSuccess(() -> Component.literal("The image isn't valid (hover for more info)!")
-                        .setStyle(Style.EMPTY.withColor(ChatFormatting.RED).withHoverEvent(new HoverEvent.ShowText(Component.literal(finalEx.getMessage())))), false);
+            } else if (unwrapped != null) {
+                sendInvalidImageError(source, unwrapped);
                 return null;
             }
 
@@ -173,7 +177,7 @@ public class Image2Map implements ModInitializer {
                 return null;
             }
 
-            if (SguiUtils.getCurrentGui(source.getPlayer()) instanceof PreviewGui previewGui) {
+            if (SguiUtils.getCurrentGui(player) instanceof PreviewGui previewGui) {
                 previewGui.close();
             }
 
@@ -182,12 +186,12 @@ public class Image2Map implements ModInitializer {
 
             if (height > CONFIG.maxSize || width > CONFIG.maxSize) {
                 var scaleDown = Math.min(CONFIG.maxSize / (double) height, CONFIG.maxSize / (double) width);
-                width = (int) (width * scaleDown);
-                height = (int) (height * scaleDown);
+                width = Math.max(1, (int) (width * scaleDown));
+                height = Math.max(1, (int) (height * scaleDown));
             }
 
             try {
-                new PreviewGui(context.getSource().getPlayer(), image, input, DitherMode.NONE, width, height);
+                new PreviewGui(player, image, input, DitherMode.NONE, width, height);
             } catch (Throwable e) {
                 e.printStackTrace();
             }
@@ -211,28 +215,78 @@ public class Image2Map implements ModInitializer {
         }
     }
 
-    private CompletableFuture<BufferedImage> getImage(String input) {
+    private @Nullable CompletableFuture<BufferedImage> resolveImage(
+            CommandSourceStack source,
+            String input,
+            int targetWidth,
+            int targetHeight
+    ) {
+        if (isHttpUrl(input)) {
+            ServerPlayer player = source.getPlayer();
+            boolean clientSupported = player != null && ServerPlayNetworking.canSend(player, FetchImageRequestPayload.TYPE);
+
+            if (CONFIG.preferClientFetch && clientSupported) {
+                source.sendSuccess(() -> Component.literal("Getting image from client..."), false);
+                return ServerImageFetchManager.requestFromClient(player, input, targetWidth, targetHeight);
+            } else if (CONFIG.allowServerFetchFallback) {
+                source.sendSuccess(() -> Component.literal("Getting image..."), false);
+                return getImageFromServer(input).orTimeout(30, TimeUnit.SECONDS);
+            } else {
+                String reason = clientSupported
+                        ? "Server-side image fetching is disabled and preferClientFetch is off."
+                        : "Server-side image fetching is disabled. Please install Image2Map on your client.";
+                source.sendFailure(Component.literal(reason));
+                return null;
+            }
+        } else if (CONFIG.allowLocalFiles) {
+            source.sendSuccess(() -> Component.literal("Getting image..."), false);
+            return getLocalImage(input).orTimeout(30, TimeUnit.SECONDS);
+        } else {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private CompletableFuture<BufferedImage> getImageFromServer(String input) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                if (isValid(input)) {
-                    try(var client = HttpClient.newHttpClient()) {
-                        var req = HttpRequest.newBuilder().GET().uri(URI.create(input)).timeout(Duration.ofSeconds(30))
-                                .setHeader("User-Agent", "Image2Map mod").build();
+                try (var client = HttpClient.newBuilder()
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .connectTimeout(Duration.ofSeconds(15))
+                        .build()) {
+                    var req = HttpRequest.newBuilder()
+                            .GET()
+                            .uri(URI.create(input))
+                            .timeout(Duration.ofSeconds(30))
+                            .setHeader("User-Agent", "Image2Map mod")
+                            .build();
 
-                        var stream = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
-                        return ImageIO.read(stream.body());
+                    var response = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+                    try (var body = response.body()) {
+                        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                            throw new IOException("HTTP " + response.statusCode());
+                        }
+                        return ImageIO.read(body);
                     }
-                } else if (CONFIG.allowLocalFiles) {
-                    var path = FabricLoader.getInstance().getGameDir().resolve(input);
-                    if (Files.exists(path)) {
-                        return ImageIO.read(Files.newInputStream(path));
-                    }
-                    return null;
-                } else {
-                    return null;
                 }
             } catch (Throwable e) {
-                LOGGER.warn("Failed to load the image!", e);
+                LOGGER.warn("Failed to load the image from server!", e);
+                throw new RuntimeException(e);
+            }
+        });
+    }
+
+    private CompletableFuture<BufferedImage> getLocalImage(String input) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                var path = FabricLoader.getInstance().getGameDir().resolve(input);
+                if (Files.exists(path)) {
+                    try (var in = Files.newInputStream(path)) {
+                        return ImageIO.read(in);
+                    }
+                }
+                return null;
+            } catch (Throwable e) {
+                LOGGER.warn("Failed to load the local image!", e);
                 throw new RuntimeException(e);
             }
         });
@@ -287,7 +341,7 @@ public class Image2Map implements ModInitializer {
     private int createMap(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         CommandSourceStack source = context.getSource();
 
-        Player player = source.getPlayer();
+        ServerPlayer player = source.getPlayerOrException();
         DitherMode mode;
         String modeStr = StringArgument.getString(context, "mode");
         try {
@@ -296,22 +350,41 @@ public class Image2Map implements ModInitializer {
             throw new SimpleCommandExceptionType(() -> "Invalid dither mode '" + modeStr + "'").create();
         }
 
+        Integer requestedWidth = null;
+        Integer requestedHeight = null;
+        try {
+            requestedWidth = IntegerArgument.getInteger(context, "width");
+            requestedHeight = IntegerArgument.getInteger(context, "height");
+        } catch (IllegalArgumentException ignored) {
+        }
+
+        if (requestedWidth != null && requestedHeight != null
+                && (requestedHeight > CONFIG.maxSize || requestedWidth > CONFIG.maxSize)) {
+            int finalHeight = requestedHeight;
+            int finalWidth = requestedWidth;
+            source.sendSuccess(() -> Component.literal("Map size exceeds maximum allowed (" + CONFIG.maxSize + "x" + CONFIG.maxSize + "), was " + finalWidth + "x" + finalHeight), false);
+            return 0;
+        }
+
         String input = StringArgument.getString(context, "path");
 
-        source.sendSuccess(() -> Component.literal("Getting image..."), false);
+        int targetWidth = requestedWidth != null ? requestedWidth : 0;
+        int targetHeight = requestedHeight != null ? requestedHeight : 0;
+        CompletableFuture<BufferedImage> future = resolveImage(source, input, targetWidth, targetHeight);
+        if (future == null) {
+            return 0;
+        }
 
-        getImage(input).orTimeout(20, TimeUnit.SECONDS).handleAsync((image, ex) -> {
-            if (ex instanceof TimeoutException) {
+        final Integer explicitWidth = requestedWidth;
+        final Integer explicitHeight = requestedHeight;
+
+        future.handleAsync((image, ex) -> {
+            Throwable unwrapped = unwrapException(ex);
+            if (unwrapped instanceof TimeoutException) {
                 source.sendSuccess(() -> Component.literal("Downloading or reading of the image took too long!"), false);
                 return null;
-            } else if (ex != null) {
-                if (ex instanceof RuntimeException ru && ru.getCause() != null) {
-                    ex = ru.getCause();
-                }
-
-                Throwable finalEx = ex;
-                source.sendSuccess(() -> Component.literal("The image isn't valid (hover for more info)!")
-                        .setStyle(Style.EMPTY.withColor(ChatFormatting.RED).withHoverEvent(new HoverEvent.ShowText(Component.literal(finalEx.getMessage())))), false);
+            } else if (unwrapped != null) {
+                sendInvalidImageError(source, unwrapped);
                 return null;
             }
 
@@ -323,24 +396,17 @@ public class Image2Map implements ModInitializer {
             int width;
             int height;
 
-            try {
-                width = IntegerArgument.getInteger(context, "width");
-                height = IntegerArgument.getInteger(context, "height");
-
-                if (height > CONFIG.maxSize || width > CONFIG.maxSize) {
-                    int finalHeight = height;
-                    int finalWidth = width;
-                    source.sendSuccess(() -> Component.literal("Map size exceeds maximum allowed (" + CONFIG.maxSize + "x" + CONFIG.maxSize + "), was " + finalWidth + "x" + finalHeight), false);
-                    return null;
-                }
-            } catch (Throwable e) {
+            if (explicitWidth != null && explicitHeight != null) {
+                width = explicitWidth;
+                height = explicitHeight;
+            } else {
                 width = image.getWidth();
                 height = image.getHeight();
 
                 if (height > CONFIG.maxSize || width > CONFIG.maxSize) {
                     var scaleDown = Math.min(CONFIG.maxSize / (double) height, CONFIG.maxSize / (double) width);
-                    width = (int) (width * scaleDown);
-                    height = (int) (height * scaleDown);
+                    width = Math.max(1, (int) (width * scaleDown));
+                    height = Math.max(1, (int) (height * scaleDown));
                 }
             }
 
@@ -557,10 +623,41 @@ public class Image2Map implements ModInitializer {
         return false;
     }
 
-    private static boolean isValid(String url) {
+    private static @Nullable Throwable unwrapException(@Nullable Throwable ex) {
+        if (ex == null) {
+            return null;
+        }
+        Throwable current = ex;
+        while ((current instanceof CompletionException || current instanceof RuntimeException) && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static void sendInvalidImageError(CommandSourceStack source, Throwable ex) {
+        String message = ex.getMessage();
+        if (message == null || message.isBlank()) {
+            message = ex.getClass().getSimpleName();
+        }
+        String finalMessage = message;
+        source.sendSuccess(() -> Component.literal("The image isn't valid (hover for more info)!")
+                .setStyle(Style.EMPTY.withColor(ChatFormatting.RED).withHoverEvent(new HoverEvent.ShowText(Component.literal(finalMessage)))), false);
+    }
+
+    public static boolean isHttpUrl(String input) {
+        if (input == null || input.isBlank()) {
+            return false;
+        }
         try {
-            new URL(url).toURI();
-            return true;
+            URI uri = URI.create(input.trim());
+            String scheme = uri.getScheme();
+            if (scheme == null) {
+                return false;
+            }
+            String lower = scheme.toLowerCase(Locale.ROOT);
+            return (lower.equals("http") || lower.equals("https"))
+                    && uri.getHost() != null
+                    && !uri.getHost().isBlank();
         } catch (Exception e) {
             return false;
         }
