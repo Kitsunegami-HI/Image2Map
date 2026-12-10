@@ -74,7 +74,7 @@ public class PreviewGui extends MapGui {
         }));
 
         this.updateImage();
-        player.sendSystemMessage(Component.literal("Preview mode: /size <w> [h], /dither <floyd|none>, /brightness, /contrast, /saturation, /hue, /temp, /resetcolor, /grid, /save, /exit (or Ctrl+Q)").withStyle(ChatFormatting.GRAY));
+        player.sendSystemMessage(Component.literal("Preview mode: /size <w> [h], /dither <floyd|atkinson|ordered|none>, /brightness, /contrast, /saturation, /hue, /temp, /resetcolor, /grid, /save, /exit (or Ctrl+Q)").withStyle(ChatFormatting.GRAY));
     }
 
     protected void updateImage() {
@@ -292,6 +292,18 @@ public class PreviewGui extends MapGui {
                 }))
                 .then(literal("floyd").executes(x -> {
                     x.getSource().setDitherMode(Image2Map.DitherMode.FLOYD);
+                    return 0;
+                }))
+                .then(literal("atkinson").executes(x -> {
+                    x.getSource().setDitherMode(Image2Map.DitherMode.ATKINSON);
+                    return 0;
+                }))
+                .then(literal("ordered").executes(x -> {
+                    x.getSource().setDitherMode(Image2Map.DitherMode.ORDERED);
+                    return 0;
+                }))
+                .then(literal("bayer").executes(x -> {
+                    x.getSource().setDitherMode(Image2Map.DitherMode.ORDERED);
                     return 0;
                 }))
         );

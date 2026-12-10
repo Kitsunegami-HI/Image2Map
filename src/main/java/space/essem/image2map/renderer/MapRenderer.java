@@ -33,16 +33,32 @@ public class MapRenderer {
         if (image.getWidth() == width && image.getHeight() == height && image.getType() == BufferedImage.TYPE_INT_ARGB) {
             return image;
         }
-        BufferedImage resized = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = resized.createGraphics();
-        try {
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-            g.drawImage(image, 0, 0, width, height, null);
-        } finally {
-            g.dispose();
+        BufferedImage current = image;
+        int curW = current.getWidth();
+        int curH = current.getHeight();
+
+        while (curW != width || curH != height) {
+            int nextW = curW > width * 2 ? Math.max(width, curW / 2) : width;
+            int nextH = curH > height * 2 ? Math.max(height, curH / 2) : height;
+            boolean isFinalStep = nextW == width && nextH == height;
+
+            BufferedImage step = new BufferedImage(nextW, nextH, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = step.createGraphics();
+            try {
+                g.setRenderingHint(
+                        RenderingHints.KEY_INTERPOLATION,
+                        isFinalStep ? RenderingHints.VALUE_INTERPOLATION_BICUBIC : RenderingHints.VALUE_INTERPOLATION_BILINEAR
+                );
+                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+                g.drawImage(current, 0, 0, nextW, nextH, null);
+            } finally {
+                g.dispose();
+            }
+            current = step;
+            curW = nextW;
+            curH = nextH;
         }
-        return resized;
+        return current;
     }
 
     public static CanvasImage render(BufferedImage image, DitherMode mode, int width, int height) {
@@ -52,10 +68,7 @@ public class MapRenderer {
     public static CanvasImage render(BufferedImage image, DitherMode mode, int width, int height, ColorAdjustments adjustments) {
         BufferedImage resized = resize(image, width, height);
         BufferedImage adjusted = adjustments != null ? adjustments.apply(resized) : resized;
-        return switch (mode) {
-            case NONE -> CanvasImage.from(adjusted);
-            case FLOYD -> CanvasImage.fromWithFloydSteinbergDither(adjusted);
-        };
+        return MapColorMatcher.quantize(adjusted, mode);
     }
 
     public static List<ItemStackTemplate> toVanillaItems(CanvasImage image, ServerLevel world, String url) {

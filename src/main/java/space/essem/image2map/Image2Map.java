@@ -156,7 +156,7 @@ public class Image2Map implements ModInitializer {
             return 1;
         }
 
-        source.sendSuccess(() -> Component.literal("Usage: /image2map create [width height] <none|floyd> <url> or /image2map preview <url> (install Image2Map client mod for the visual GUI).")
+        source.sendSuccess(() -> Component.literal("Usage: /image2map create [width height] <floyd|atkinson|ordered|none> <url> or /image2map preview <url> (install Image2Map client mod for the visual GUI).")
                 .withStyle(ChatFormatting.YELLOW), false);
         return 1;
     }
@@ -208,7 +208,7 @@ public class Image2Map implements ModInitializer {
                 height = Math.max(1, (int) (height * scaleDown));
             }
 
-            new PreviewGui(player, image, input, DitherMode.NONE, width, height);
+            new PreviewGui(player, image, input, DitherMode.FLOYD, width, height);
 
             return null;
         }, source.getServer());
@@ -221,6 +221,9 @@ public class Image2Map implements ModInitializer {
         @Override
         public CompletableFuture<Suggestions> getSuggestions(CommandContext<CommandSourceStack> context,
                                                              SuggestionsBuilder builder) throws CommandSyntaxException {
+            builder.suggest("floyd");
+            builder.suggest("atkinson");
+            builder.suggest("ordered");
             builder.suggest("none");
             builder.suggest("dither");
             return builder.buildFuture();
@@ -229,14 +232,39 @@ public class Image2Map implements ModInitializer {
     }
 
     public enum DitherMode {
-        NONE,
-        FLOYD;
+        NONE("None"),
+        FLOYD("Floyd"),
+        ATKINSON("Atkinson"),
+        ORDERED("Ordered");
+
+        private final String displayName;
+
+        DitherMode(String displayName) {
+            this.displayName = displayName;
+        }
+
+        public String displayName() {
+            return this.displayName;
+        }
+
+        public DitherMode next() {
+            return switch (this) {
+                case FLOYD -> ATKINSON;
+                case ATKINSON -> ORDERED;
+                case ORDERED -> NONE;
+                case NONE -> FLOYD;
+            };
+        }
 
         public static DitherMode fromString(String string) {
             if (string.equalsIgnoreCase("NONE"))
                 return DitherMode.NONE;
             else if (string.equalsIgnoreCase("DITHER") || string.equalsIgnoreCase("FLOYD"))
                 return DitherMode.FLOYD;
+            else if (string.equalsIgnoreCase("ATKINSON"))
+                return DitherMode.ATKINSON;
+            else if (string.equalsIgnoreCase("ORDERED") || string.equalsIgnoreCase("BAYER"))
+                return DitherMode.ORDERED;
             throw new IllegalArgumentException("invalid dither mode");
         }
     }
@@ -463,7 +491,7 @@ public class Image2Map implements ModInitializer {
         }
 
         String label = payload.label() == null || payload.label().isBlank() ? "client-upload" : payload.label().trim();
-        DitherMode mode = payload.dither() ? DitherMode.FLOYD : DitherMode.NONE;
+        DitherMode mode = payload.ditherMode();
 
         source.sendSuccess(() -> Component.literal("Receiving image from client..."), false);
         ServerImageFetchManager.registerClientInitiatedUpload(player, payload.requestId())

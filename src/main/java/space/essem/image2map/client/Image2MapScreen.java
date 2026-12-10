@@ -49,7 +49,7 @@ public class Image2MapScreen extends Screen {
     private int targetWidth = 128;
     private int targetHeight = 128;
     private boolean lockAspect = true;
-    private boolean dither = true;
+    private Image2Map.DitherMode ditherMode = Image2Map.DitherMode.FLOYD;
     private boolean showMapPalette = true;
     private boolean showGrid = true;
     private ColorAdjustments adjustments = ColorAdjustments.IDENTITY;
@@ -160,7 +160,7 @@ public class Image2MapScreen extends Screen {
         y += rowStep;
         int halfW = (this.controlsW - 4) / 2;
         this.ditherButton = Button.builder(this.ditherLabel(), btn -> {
-            this.dither = !this.dither;
+            this.ditherMode = this.ditherMode.next();
             btn.setMessage(this.ditherLabel());
             this.markPreviewDirty(true);
         }).bounds(this.controlsX, y, halfW, 18).build();
@@ -573,7 +573,7 @@ public class Image2MapScreen extends Screen {
         int gen = this.renderGeneration.incrementAndGet();
         int desiredW = this.targetWidth;
         int desiredH = this.targetHeight;
-        boolean useDither = this.dither;
+        Image2Map.DitherMode useDitherMode = this.ditherMode;
         boolean mapPalette = this.showMapPalette;
         ColorAdjustments adj = this.adjustments;
 
@@ -596,7 +596,7 @@ public class Image2MapScreen extends Screen {
                 if (mapPalette) {
                     CanvasImage canvas = MapRenderer.render(
                             img,
-                            useDither ? Image2Map.DitherMode.FLOYD : Image2Map.DitherMode.NONE,
+                            useDitherMode,
                             renderW,
                             renderH,
                             adj
@@ -662,7 +662,7 @@ public class Image2MapScreen extends Screen {
 
         int finalW = clampDim(this.targetWidth);
         int finalH = clampDim(this.targetHeight);
-        boolean useDither = this.dither;
+        Image2Map.DitherMode useDitherMode = this.ditherMode;
         ColorAdjustments adj = this.adjustments;
         String label = this.imageLabel == null || this.imageLabel.isBlank() ? "client-upload" : truncate(this.imageLabel, 500);
 
@@ -692,7 +692,7 @@ public class Image2MapScreen extends Screen {
                     }
 
                     UUID requestId = UUID.randomUUID();
-                    ClientPlayNetworking.send(new CreateMapFromClientPayload(requestId, label, finalW, finalH, useDither));
+                    ClientPlayNetworking.send(new CreateMapFromClientPayload(requestId, label, finalW, finalH, useDitherMode.ordinal()));
                     Image2MapClient.sendChunksNow(requestId, uploadBytes);
                     this.onClose();
                 });
@@ -730,7 +730,7 @@ public class Image2MapScreen extends Screen {
     }
 
     private Component ditherLabel() {
-        return Component.literal("Dither: " + (this.dither ? "Floyd" : "None"));
+        return Component.literal("Dither: " + this.ditherMode.displayName());
     }
 
     private Component viewModeLabel() {

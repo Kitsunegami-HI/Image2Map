@@ -10,6 +10,7 @@ import space.essem.image2map.network.FetchImageRequestPayload;
 import space.essem.image2map.network.ImageChunkPayload;
 import space.essem.image2map.network.ImageFetchErrorPayload;
 import space.essem.image2map.network.OpenClientGuiPayload;
+import space.essem.image2map.renderer.MapRenderer;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -17,7 +18,6 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageOutputStream;
 import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -175,7 +175,7 @@ public class Image2MapClient implements ClientModInitializer {
             return rawBytes;
         }
 
-        BufferedImage prepared = needsResize ? scaleImage(image, outWidth, outHeight, image.getColorModel().hasAlpha()) : image;
+        BufferedImage prepared = needsResize ? MapRenderer.resize(image, outWidth, outHeight) : image;
         return encodeForUpload(prepared, payload.maxUploadBytes());
     }
 
@@ -197,20 +197,6 @@ public class Image2MapClient implements ClientModInitializer {
         }
 
         return jpegMedium != null ? jpegMedium : pngBytes;
-    }
-
-    private static BufferedImage scaleImage(BufferedImage source, int width, int height, boolean hasAlpha) {
-        int type = hasAlpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
-        BufferedImage resized = new BufferedImage(width, height, type);
-        Graphics2D graphics = resized.createGraphics();
-        try {
-            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-            graphics.drawImage(source, 0, 0, width, height, null);
-        } finally {
-            graphics.dispose();
-        }
-        return resized;
     }
 
     private static BufferedImage ensureOpaqueRgb(BufferedImage source) {
