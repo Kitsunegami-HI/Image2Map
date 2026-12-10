@@ -1,7 +1,7 @@
 package space.essem.image2map.network;
 
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.network.PacketDistributor;
 import space.essem.image2map.Image2Map;
 
 import javax.imageio.ImageIO;
@@ -57,7 +57,7 @@ public final class ServerImageFetchManager {
         PendingFetch newFetch = registerPendingFetch(playerUuid, requestId, maxUploadBytes);
 
         try {
-            ServerPlayNetworking.send(player, new FetchImageRequestPayload(
+            PacketDistributor.sendToPlayer(player, new FetchImageRequestPayload(
                     requestId,
                     url,
                     targetWidth,

@@ -1,7 +1,5 @@
 package space.essem.image2map.renderer;
 
-import eu.pb4.mapcanvas.api.core.CanvasColor;
-import eu.pb4.mapcanvas.api.core.CanvasImage;
 import net.minecraft.world.level.material.MapColor;
 import space.essem.image2map.Image2Map.DitherMode;
 
@@ -13,6 +11,7 @@ public final class MapColorMatcher {
     private static final float CHROMA_WEIGHT_DIFFUSION = 1.20f;
     private static final float FLOYD_ERROR_DAMPING = 0.90f;
     private static final float ORDERED_SPREAD = 0.045f;
+    private static final byte CLEAR_RAW = 0;
 
     private static final float[] SRGB_TO_LINEAR = new float[256];
     private static final float[][] BAYER_4X4 = {
@@ -40,16 +39,23 @@ public final class MapColorMatcher {
         static final float[] PAL_L;
         static final float[] PAL_A;
         static final float[] PAL_B;
-        static final byte CLEAR_RAW = CanvasColor.CLEAR.getRenderColor();
 
         static {
-            var opaque = new ArrayList<CanvasColor>();
-            for (CanvasColor color : CanvasColor.values()) {
-                if (color.getColor() != MapColor.NONE) {
-                    opaque.add(color);
+            record ShadeEntry(byte packedId, int rgb) {}
+            var entries = new ArrayList<ShadeEntry>();
+            for (int id = 1; id < 64; id++) {
+                MapColor color = MapColor.byId(id);
+                if (color == null || color == MapColor.NONE) {
+                    continue;
+                }
+                for (MapColor.Brightness brightness : MapColor.Brightness.values()) {
+                    byte packed = color.getPackedId(brightness);
+                    int rgb = shadeRgb(color.col, brightness.modifier);
+                    entries.add(new ShadeEntry(packed, rgb));
                 }
             }
-            int count = opaque.size();
+
+            int count = entries.size();
             PAL_RAW = new byte[count];
             PAL_LIN_R = new float[count];
             PAL_LIN_G = new float[count];
@@ -59,13 +65,13 @@ public final class MapColorMatcher {
             PAL_B = new float[count];
 
             for (int i = 0; i < count; i++) {
-                CanvasColor c = opaque.get(i);
-                int rgb = c.getRgbColor();
+                ShadeEntry entry = entries.get(i);
+                int rgb = entry.rgb();
                 float lr = SRGB_TO_LINEAR[(rgb >>> 16) & 0xFF];
                 float lg = SRGB_TO_LINEAR[(rgb >>> 8) & 0xFF];
                 float lb = SRGB_TO_LINEAR[rgb & 0xFF];
 
-                PAL_RAW[i] = c.getRenderColor();
+                PAL_RAW[i] = entry.packedId();
                 PAL_LIN_R[i] = lr;
                 PAL_LIN_G[i] = lg;
                 PAL_LIN_B[i] = lb;
@@ -85,12 +91,32 @@ public final class MapColorMatcher {
         }
     }
 
-    public static CanvasImage quantize(BufferedImage image, DitherMode mode) {
+    private static int shadeRgb(int baseRgb, int modifier) {
+        int r = (((baseRgb >>> 16) & 0xFF) * modifier) / 255;
+        int g = (((baseRgb >>> 8) & 0xFF) * modifier) / 255;
+        int b = ((baseRgb & 0xFF) * modifier) / 255;
+        return (r << 16) | (g << 8) | b;
+    }
+
+    public static int packedIdToArgb(byte raw) {
+        int unsigned = Byte.toUnsignedInt(raw);
+        if (unsigned < 4) {
+            return 0;
+        }
+        MapColor color = MapColor.byId(unsigned >> 2);
+        if (color == null || color == MapColor.NONE) {
+            return 0;
+        }
+        MapColor.Brightness brightness = MapColor.Brightness.byId(unsigned & 3);
+        return 0xFF000000 | shadeRgb(color.col, brightness.modifier);
+    }
+
+    public static MapCanvas quantize(BufferedImage image, DitherMode mode) {
         int width = image.getWidth();
         int height = image.getHeight();
         int total = width * height;
         int[] argbPixels = image.getRGB(0, 0, width, height, null, 0, width);
-        CanvasImage canvas = new CanvasImage(width, height);
+        MapCanvas canvas = new MapCanvas(width, height);
 
         if (mode == DitherMode.NONE) {
             quantizeDirect(argbPixels, width, height, canvas);
@@ -121,8 +147,7 @@ public final class MapColorMatcher {
         return canvas;
     }
 
-    private static void quantizeDirect(int[] argbPixels, int width, int height, CanvasImage canvas) {
-        byte clearRaw = PaletteHolder.CLEAR_RAW;
+    private static void quantizeDirect(int[] argbPixels, int width, int height, MapCanvas canvas) {
         byte[] palRaw = PaletteHolder.PAL_RAW;
 
         for (int y = 0; y < height; y++) {
@@ -130,7 +155,7 @@ public final class MapColorMatcher {
             for (int x = 0; x < width; x++) {
                 int argb = argbPixels[rowOffset + x];
                 if (((argb >>> 24) & 0xFF) < 128) {
-                    canvas.setRaw(x, y, clearRaw);
+                    canvas.setRaw(x, y, CLEAR_RAW);
                     continue;
                 }
                 float lr = SRGB_TO_LINEAR[(argb >>> 16) & 0xFF];
@@ -142,8 +167,7 @@ public final class MapColorMatcher {
         }
     }
 
-    private static void quantizeOrdered(int[] argbPixels, int width, int height, CanvasImage canvas) {
-        byte clearRaw = PaletteHolder.CLEAR_RAW;
+    private static void quantizeOrdered(int[] argbPixels, int width, int height, MapCanvas canvas) {
         byte[] palRaw = PaletteHolder.PAL_RAW;
 
         for (int y = 0; y < height; y++) {
@@ -152,7 +176,7 @@ public final class MapColorMatcher {
             for (int x = 0; x < width; x++) {
                 int argb = argbPixels[rowOffset + x];
                 if (((argb >>> 24) & 0xFF) < 128) {
-                    canvas.setRaw(x, y, clearRaw);
+                    canvas.setRaw(x, y, CLEAR_RAW);
                     continue;
                 }
                 float lr = SRGB_TO_LINEAR[(argb >>> 16) & 0xFF];
@@ -180,9 +204,8 @@ public final class MapColorMatcher {
 
     private static void quantizeFloydSteinberg(
             float[] bufR, float[] bufG, float[] bufB,
-            boolean[] transparent, int width, int height, CanvasImage canvas
+            boolean[] transparent, int width, int height, MapCanvas canvas
     ) {
-        byte clearRaw = PaletteHolder.CLEAR_RAW;
         byte[] palRaw = PaletteHolder.PAL_RAW;
         float[] palLinR = PaletteHolder.PAL_LIN_R;
         float[] palLinG = PaletteHolder.PAL_LIN_G;
@@ -199,7 +222,7 @@ public final class MapColorMatcher {
                 int x = startX + step * dir;
                 int idx = rowOffset + x;
                 if (transparent[idx]) {
-                    canvas.setRaw(x, y, clearRaw);
+                    canvas.setRaw(x, y, CLEAR_RAW);
                     continue;
                 }
 
@@ -235,9 +258,8 @@ public final class MapColorMatcher {
 
     private static void quantizeAtkinson(
             float[] bufR, float[] bufG, float[] bufB,
-            boolean[] transparent, int width, int height, CanvasImage canvas
+            boolean[] transparent, int width, int height, MapCanvas canvas
     ) {
-        byte clearRaw = PaletteHolder.CLEAR_RAW;
         byte[] palRaw = PaletteHolder.PAL_RAW;
         float[] palLinR = PaletteHolder.PAL_LIN_R;
         float[] palLinG = PaletteHolder.PAL_LIN_G;
@@ -255,7 +277,7 @@ public final class MapColorMatcher {
                 int x = startX + step * dir;
                 int idx = rowOffset + x;
                 if (transparent[idx]) {
-                    canvas.setRaw(x, y, clearRaw);
+                    canvas.setRaw(x, y, CLEAR_RAW);
                     continue;
                 }
 

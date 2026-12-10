@@ -1,27 +1,24 @@
 package space.essem.image2map.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.material.MapColor;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 import space.essem.image2map.Image2Map;
 import space.essem.image2map.network.CreateMapFromClientPayload;
 import space.essem.image2map.network.ImageChunkPayload;
 import space.essem.image2map.renderer.ColorAdjustments;
+import space.essem.image2map.renderer.MapCanvas;
+import space.essem.image2map.renderer.MapColorMatcher;
 import space.essem.image2map.renderer.MapRenderer;
-import eu.pb4.mapcanvas.api.core.CanvasColor;
-import eu.pb4.mapcanvas.api.core.CanvasImage;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -38,7 +35,7 @@ import java.util.function.Consumer;
 public class Image2MapScreen extends Screen {
     private static final int MAX_INTERACTIVE_PREVIEW_DIM = 512;
     private static final long PREVIEW_DEBOUNCE_NANOS = 80_000_000L;
-    private static final Identifier PREVIEW_TEXTURE_ID = Identifier.fromNamespaceAndPath("image2map", "gui_preview");
+    private static final ResourceLocation PREVIEW_TEXTURE_ID = ResourceLocation.fromNamespaceAndPath("image2map", "gui_preview");
 
     private final int maxSize;
     private final int maxUploadBytes;
@@ -260,13 +257,13 @@ public class Image2MapScreen extends Screen {
     }
 
     @Override
-    public boolean keyPressed(KeyEvent event) {
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (this.urlBox != null && this.urlBox.isFocused()
-                && (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER)) {
+                && (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER)) {
             this.loadFromUrl();
             return true;
         }
-        return super.keyPressed(event);
+        return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
@@ -311,14 +308,14 @@ public class Image2MapScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.render(graphics, mouseX, mouseY, partialTick);
 
-        graphics.centeredText(this.font, this.title, this.width / 2, 7, 0xFFFFFFFF);
+        graphics.drawCenteredString(this.font, this.title, this.width / 2, 7, 0xFFFFFFFF);
 
         // Preview frame
         graphics.fill(this.previewX, this.previewY, this.previewX + this.previewW, this.previewY + this.previewH, 0x90141414);
-        graphics.outline(this.previewX, this.previewY, this.previewW, this.previewH, 0xFF555555);
+        graphics.renderOutline(this.previewX, this.previewY, this.previewW, this.previewH, 0xFF555555);
 
         if (this.previewTexture != null && this.previewTexWidth > 0 && this.previewTexHeight > 0) {
             int pad = 6;
@@ -330,17 +327,15 @@ public class Image2MapScreen extends Screen {
             int drawX = this.previewX + (this.previewW - drawW) / 2;
             int drawY = this.previewY + (this.previewH - drawH) / 2;
 
-            // Checkerboard backdrop for transparent regions
             graphics.fill(drawX, drawY, drawX + drawW, drawY + drawH, 0xFF2B2B2B);
             graphics.blit(
-                    RenderPipelines.GUI_TEXTURED,
                     PREVIEW_TEXTURE_ID,
                     drawX,
                     drawY,
-                    0f,
-                    0f,
                     drawW,
                     drawH,
+                    0f,
+                    0f,
                     this.previewTexWidth,
                     this.previewTexHeight,
                     this.previewTexWidth,
@@ -352,25 +347,24 @@ public class Image2MapScreen extends Screen {
             }
         } else {
             String emptyMsg = this.loading ? "Loading..." : "No image loaded";
-            graphics.centeredText(this.font, Component.literal(emptyMsg), this.previewX + this.previewW / 2, this.previewY + this.previewH / 2 - 4, 0xFFAAAAAA);
+            graphics.drawCenteredString(this.font, Component.literal(emptyMsg), this.previewX + this.previewW / 2, this.previewY + this.previewH / 2 - 4, 0xFFAAAAAA);
         }
 
-        // Info & status text below preview
         int infoY = this.previewY + this.previewH + 5;
         if (this.sourceImage != null) {
             int tilesX = Mth.ceil(this.targetWidth / 128d);
             int tilesY = Mth.ceil(this.targetHeight / 128d);
             String dimInfo = String.format("%dx%d px (%dx%d maps)", this.targetWidth, this.targetHeight, tilesX, tilesY);
-            graphics.text(this.font, Component.literal(dimInfo), this.previewX, infoY, 0xFFE0E0E0);
+            graphics.drawString(this.font, Component.literal(dimInfo), this.previewX, infoY, 0xFFE0E0E0);
         }
 
         int statusY = this.height - 20;
         int maxStatusW = Math.max(80, this.width - 210);
         String trimmedStatus = this.font.plainSubstrByWidth(this.statusText, maxStatusW);
-        graphics.text(this.font, Component.literal(trimmedStatus), 12, statusY, this.statusError ? 0xFFFF6666 : 0xFFB8FFB8);
+        graphics.drawString(this.font, Component.literal(trimmedStatus), 12, statusY, this.statusError ? 0xFFFF6666 : 0xFFB8FFB8);
     }
 
-    private void drawMapTileGrid(GuiGraphicsExtractor graphics, int drawX, int drawY, int drawW, int drawH) {
+    private void drawMapTileGrid(GuiGraphics graphics, int drawX, int drawY, int drawW, int drawH) {
         int xSections = Mth.ceil(this.targetWidth / 128d);
         int ySections = Mth.ceil(this.targetHeight / 128d);
         double xDelta = (xSections * 128d - this.targetWidth) / 2d;
@@ -594,18 +588,11 @@ public class Image2MapScreen extends Screen {
             try {
                 nativeImage = new NativeImage(renderW, renderH, false);
                 if (mapPalette) {
-                    CanvasImage canvas = MapRenderer.render(
-                            img,
-                            useDitherMode,
-                            renderW,
-                            renderH,
-                            adj
-                    );
+                    MapCanvas canvas = MapRenderer.render(img, useDitherMode, renderW, renderH, adj);
                     for (int y = 0; y < renderH; y++) {
                         for (int x = 0; x < renderW; x++) {
-                            CanvasColor color = CanvasColor.getFromRaw(canvas.getRaw(x, y));
-                            int argb = color.getColor() == MapColor.NONE ? 0 : (0xFF000000 | color.getRgbColor());
-                            nativeImage.setPixel(x, y, argb);
+                            int argb = MapColorMatcher.packedIdToArgb(canvas.getRaw(x, y));
+                            nativeImage.setPixelRGBA(x, y, argbToAbgr(argb));
                         }
                     }
                 } else {
@@ -615,7 +602,7 @@ public class Image2MapScreen extends Screen {
                     for (int y = 0; y < renderH; y++) {
                         int rowOffset = y * renderW;
                         for (int x = 0; x < renderW; x++) {
-                            nativeImage.setPixel(x, y, rgb[rowOffset + x]);
+                            nativeImage.setPixelRGBA(x, y, argbToAbgr(rgb[rowOffset + x]));
                         }
                     }
                 }
@@ -628,7 +615,7 @@ public class Image2MapScreen extends Screen {
                         return;
                     }
                     this.releasePreviewTexture();
-                    this.previewTexture = new DynamicTexture(() -> "image2map_gui_preview", readyImage);
+                    this.previewTexture = new DynamicTexture(readyImage);
                     this.previewTexture.upload();
                     this.minecraft.getTextureManager().register(PREVIEW_TEXTURE_ID, this.previewTexture);
                     this.previewTexWidth = renderW;
@@ -683,8 +670,9 @@ public class Image2MapScreen extends Screen {
                     if (this.closed) {
                         return;
                     }
-                    if (!ClientPlayNetworking.canSend(CreateMapFromClientPayload.TYPE)
-                            || !ClientPlayNetworking.canSend(ImageChunkPayload.TYPE)) {
+                    var conn = this.minecraft.getConnection();
+                    if (conn == null || !conn.hasChannel(CreateMapFromClientPayload.TYPE)
+                            || !conn.hasChannel(ImageChunkPayload.TYPE)) {
                         this.uploading = false;
                         this.setStatus("Server does not support Image2Map client uploads.", true);
                         this.updateWidgetStates();
@@ -692,7 +680,7 @@ public class Image2MapScreen extends Screen {
                     }
 
                     UUID requestId = UUID.randomUUID();
-                    ClientPlayNetworking.send(new CreateMapFromClientPayload(requestId, label, finalW, finalH, useDitherMode.ordinal()));
+                    PacketDistributor.sendToServer(new CreateMapFromClientPayload(requestId, label, finalW, finalH, useDitherMode.ordinal()));
                     Image2MapClient.sendChunksNow(requestId, uploadBytes);
                     this.onClose();
                 });
@@ -741,6 +729,10 @@ public class Image2MapScreen extends Screen {
         return Component.literal("Grid: " + (this.showGrid ? "ON" : "OFF"));
     }
 
+    private static int argbToAbgr(int argb) {
+        return (argb & 0xFF00FF00) | ((argb & 0xFF) << 16) | ((argb >>> 16) & 0xFF);
+    }
+
     private static String safeErrorMessage(Throwable t) {
         String msg = t.getMessage();
         return (msg == null || msg.isBlank()) ? t.getClass().getSimpleName() : msg;
@@ -768,7 +760,8 @@ public class Image2MapScreen extends Screen {
         }
 
         void setNormalizedValue(double normalized) {
-            this.setValue(normalized);
+            this.value = Mth.clamp(normalized, 0.0, 1.0);
+            this.updateMessage();
         }
 
         @Override

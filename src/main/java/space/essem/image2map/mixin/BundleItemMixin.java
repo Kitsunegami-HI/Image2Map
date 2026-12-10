@@ -2,7 +2,7 @@ package space.essem.image2map.mixin;
 
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
+import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickAction;
@@ -20,12 +20,12 @@ public class BundleItemMixin {
 
   @Inject(method = "use", at = @At("HEAD"), cancellable = true)
   private void image2map$useBundle(Level world, Player user, InteractionHand hand,
-      CallbackInfoReturnable<InteractionResult> cir) {
+      CallbackInfoReturnable<InteractionResultHolder<ItemStack>> cir) {
     ItemStack itemStack = user.getItemInHand(hand);
     var tag = itemStack.get(DataComponents.CUSTOM_DATA);
 
     if (tag != null && tag.copyTag().contains("image2map:quick_place") && !user.isCreative()) {
-      cir.setReturnValue(InteractionResult.FAIL);
+      cir.setReturnValue(InteractionResultHolder.fail(itemStack));
       cir.cancel();
     }
   }

@@ -1,11 +1,17 @@
 package space.essem.image2map.client;
 
 import com.mojang.logging.LogUtils;
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.slf4j.Logger;
+import space.essem.image2map.Image2Map;
 import space.essem.image2map.network.FetchImageRequestPayload;
 import space.essem.image2map.network.ImageChunkPayload;
 import space.essem.image2map.network.ImageFetchErrorPayload;
@@ -37,7 +43,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-public class Image2MapClient implements ClientModInitializer {
+@Mod(value = Image2Map.MOD_ID, dist = Dist.CLIENT)
+public class Image2MapClient {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final AtomicInteger THREAD_ID = new AtomicInteger(1);
     static final ExecutorService FETCH_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
@@ -52,23 +59,20 @@ public class Image2MapClient implements ClientModInitializer {
 
     private static final AtomicReference<UUID> ACTIVE_REQUEST_ID = new AtomicReference<>();
 
-    @Override
-    public void onInitializeClient() {
-        ClientPlayNetworking.registerGlobalReceiver(FetchImageRequestPayload.TYPE, this::handleFetchRequest);
-        ClientPlayNetworking.registerGlobalReceiver(OpenClientGuiPayload.TYPE, this::handleOpenGui);
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ACTIVE_REQUEST_ID.set(null));
+    public Image2MapClient(IEventBus modEventBus, ModContainer modContainer) {
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> ACTIVE_REQUEST_ID.set(null));
     }
 
-    private void handleOpenGui(OpenClientGuiPayload payload, ClientPlayNetworking.Context context) {
-        context.client().execute(() ->
-                context.client().setScreen(new Image2MapScreen(payload.initialUrl(), payload.maxSize(), payload.maxUploadBytes()))
+    public static void handleOpenGui(OpenClientGuiPayload payload, IPayloadContext context) {
+        context.enqueueWork(() ->
+                Minecraft.getInstance().setScreen(new Image2MapScreen(payload.initialUrl(), payload.maxSize(), payload.maxUploadBytes()))
         );
     }
 
-    private void handleFetchRequest(FetchImageRequestPayload payload, ClientPlayNetworking.Context context) {
+    public static void handleFetchRequest(FetchImageRequestPayload payload, IPayloadContext context) {
         UUID requestId = payload.requestId();
         ACTIVE_REQUEST_ID.set(requestId);
-        Minecraft client = context.client();
+        Minecraft client = Minecraft.getInstance();
 
         URI uri = parseHttpUri(payload.url());
         if (uri == null) {
@@ -244,7 +248,8 @@ public class Image2MapClient implements ClientModInitializer {
 
     private static void sendChunks(Minecraft client, UUID requestId, byte[] uploadBytes) {
         client.execute(() -> {
-            if (!isStillActive(requestId) || !ClientPlayNetworking.canSend(ImageChunkPayload.TYPE)) {
+            var conn = client.getConnection();
+            if (!isStillActive(requestId) || conn == null || !conn.hasChannel(ImageChunkPayload.TYPE)) {
                 return;
             }
             sendChunksNow(requestId, uploadBytes);
@@ -259,17 +264,18 @@ public class Image2MapClient implements ClientModInitializer {
             int start = index * chunkSize;
             int end = Math.min(totalBytes, start + chunkSize);
             byte[] slice = Arrays.copyOfRange(uploadBytes, start, end);
-            ClientPlayNetworking.send(new ImageChunkPayload(requestId, index, totalChunks, totalBytes, slice));
+            PacketDistributor.sendToServer(new ImageChunkPayload(requestId, index, totalChunks, totalBytes, slice));
         }
     }
 
     private static void sendError(Minecraft client, UUID requestId, String message) {
         String truncated = truncate(message, 500);
         client.execute(() -> {
-            if (!isStillActive(requestId) || !ClientPlayNetworking.canSend(ImageFetchErrorPayload.TYPE)) {
+            var conn = client.getConnection();
+            if (!isStillActive(requestId) || conn == null || !conn.hasChannel(ImageFetchErrorPayload.TYPE)) {
                 return;
             }
-            ClientPlayNetworking.send(new ImageFetchErrorPayload(requestId, truncated));
+            PacketDistributor.sendToServer(new ImageFetchErrorPayload(requestId, truncated));
         });
     }
 

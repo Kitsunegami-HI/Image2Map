@@ -2,11 +2,17 @@ package space.essem.image2map.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
+import net.neoforged.fml.loading.FMLPaths;
 import org.apache.commons.io.IOUtils;
 import space.essem.image2map.Image2Map;
 
-import java.io.*;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 
 public class Image2MapConfig {
@@ -26,12 +32,13 @@ public class Image2MapConfig {
   public static Image2MapConfig loadOrCreateConfig() {
     try {
       Image2MapConfig config;
-      File configFile = new File(FabricLoader.getInstance().getConfigDir().toFile(), "image2map.json");
+      File configFile = new File(FMLPaths.CONFIGDIR.get().toFile(), "image2map.json");
 
       if (configFile.exists()) {
-        String json = IOUtils.toString(new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8));
-
-        config = GSON.fromJson(json, Image2MapConfig.class);
+        try (var reader = new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8)) {
+          String json = IOUtils.toString(reader);
+          config = GSON.fromJson(json, Image2MapConfig.class);
+        }
         if (config == null) {
           config = new Image2MapConfig();
         }
@@ -57,23 +64,18 @@ public class Image2MapConfig {
 
       saveConfig(config);
       return config;
-    }
-    catch(IOException exception) {
-      Image2Map.LOGGER.error("Something went wrong while reading config!");
-      exception.printStackTrace();
+    } catch (IOException exception) {
+      Image2Map.LOGGER.error("Something went wrong while reading config!", exception);
       return new Image2MapConfig();
     }
   }
 
   public static void saveConfig(Image2MapConfig config) {
-    File configFile = new File(FabricLoader.getInstance().getConfigDir().toFile(), "image2map.json");
-    try {
-      BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(configFile), StandardCharsets.UTF_8));
+    File configFile = new File(FMLPaths.CONFIGDIR.get().toFile(), "image2map.json");
+    try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(configFile), StandardCharsets.UTF_8))) {
       writer.write(GSON.toJson(config));
-      writer.close();
     } catch (Exception e) {
-      Image2Map.LOGGER.error("Something went wrong while saving config!");
-      e.printStackTrace();
+      Image2Map.LOGGER.error("Something went wrong while saving config!", e);
     }
   }
 }

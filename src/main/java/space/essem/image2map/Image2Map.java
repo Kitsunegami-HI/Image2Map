@@ -9,41 +9,39 @@ import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.mojang.logging.LogUtils;
-import eu.pb4.sgui.api.SguiUtils;
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.Direction;
-import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.nbt.*;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.Style;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.BundleContents;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import space.essem.image2map.config.Image2MapConfig;
-import space.essem.image2map.gui.PreviewGui;
 import space.essem.image2map.network.CreateMapFromClientPayload;
 import space.essem.image2map.network.FetchImageRequestPayload;
 import space.essem.image2map.network.Image2MapNetworking;
@@ -75,80 +73,78 @@ import java.util.concurrent.TimeoutException;
 import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 
-
-public class Image2Map implements ModInitializer {
+@Mod(Image2Map.MOD_ID)
+public class Image2Map {
+    public static final String MOD_ID = "image2map";
     public static final Logger LOGGER = LogUtils.getLogger();
 
     public static Image2MapConfig CONFIG = Image2MapConfig.loadOrCreateConfig();
 
-    @Override
-    public void onInitialize() {
-        Image2MapNetworking.registerPayloads();
-        Image2MapNetworking.registerServerReceivers();
+    public Image2Map(IEventBus modEventBus, ModContainer modContainer) {
+        ImageIoBootstrap.init();
+        modEventBus.addListener(Image2MapNetworking::registerPayloads);
 
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            dispatcher.register(literal("image2map")
-                    .requires(FabricPermissionBridge.require(id("use"), PermissionLevel.byId(CONFIG.minPermLevel)))
-                    .executes(this::openGuiOrHelp)
-                    .then(literal("gui")
-                            .requires(FabricPermissionBridge.require(id("create"), true))
-                            .executes(this::openGuiOrHelp)
-                    )
-                    .then(literal("create")
-                            .requires(FabricPermissionBridge.require(id("create"), true))
-                            .then(argument("width", IntegerArgumentType.integer(1, CONFIG.maxSize))
-                                    .then(argument("height", IntegerArgumentType.integer(1, CONFIG.maxSize))
-                                            .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
-                                                    .then(argument("path", StringArgumentType.greedyString())
-                                                            .executes(this::createMap))
-                                            )
-                                    )
-                            )
-                            .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
-                                    .then(argument("path", StringArgumentType.greedyString())
-                                            .executes(this::createMap)
-                                    )
-                            )
-                    )
-                    .then(literal("create-folder")
-                            .requires(FabricPermissionBridge.require(id("createfolder"), PermissionLevel.ADMINS).and(x -> CONFIG.allowLocalFiles))
-                            .then(argument("width", IntegerArgumentType.integer(1, CONFIG.maxSize))
-                                    .then(argument("height", IntegerArgumentType.integer(1, CONFIG.maxSize))
-                                            .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
-                                                    .then(argument("path", StringArgumentType.greedyString())
-                                                            .executes(this::createMapFromFolder))
-                                            )
-                                    )
-                            )
-                            .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
-                                    .then(argument("path", StringArgumentType.greedyString())
-                                            .executes(this::createMapFromFolder)
-                                    )
-                            )
-                    )
-                    .then(literal("preview")
-                            .requires(FabricPermissionBridge.require(id("preview"), true))
-                            .executes(this::openGuiOrHelp)
-                            .then(argument("path", StringArgumentType.greedyString())
-                                    .executes(this::openPreview)
-                            )
-                    )
-            );
-        });
-
-        ServerLifecycleEvents.SERVER_STARTED.register((s) -> CardboardWarning.checkAndAnnounce());
+        NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) ->
+                ServerImageFetchManager.handlePlayerDisconnect(event.getEntity().getUUID())
+        );
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post event) -> ServerImageFetchManager.tick());
+        NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> ServerImageFetchManager.clearAll());
     }
 
-    private static Identifier id(String use) {
-        return Identifier.fromNamespaceAndPath("image2map", use);
+    private void onRegisterCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(literal("image2map")
+                .requires(source -> source.hasPermission(CONFIG.minPermLevel))
+                .executes(this::openGuiOrHelp)
+                .then(literal("gui")
+                        .executes(this::openGuiOrHelp)
+                )
+                .then(literal("create")
+                        .then(argument("width", IntegerArgumentType.integer(1, CONFIG.maxSize))
+                                .then(argument("height", IntegerArgumentType.integer(1, CONFIG.maxSize))
+                                        .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
+                                                .then(argument("path", StringArgumentType.greedyString())
+                                                        .executes(this::createMap))
+                                        )
+                                )
+                        )
+                        .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
+                                .then(argument("path", StringArgumentType.greedyString())
+                                        .executes(this::createMap)
+                                )
+                        )
+                )
+                .then(literal("create-folder")
+                        .requires(source -> source.hasPermission(2) && CONFIG.allowLocalFiles)
+                        .then(argument("width", IntegerArgumentType.integer(1, CONFIG.maxSize))
+                                .then(argument("height", IntegerArgumentType.integer(1, CONFIG.maxSize))
+                                        .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
+                                                .then(argument("path", StringArgumentType.greedyString())
+                                                        .executes(this::createMapFromFolder))
+                                        )
+                                )
+                        )
+                        .then(argument("mode", StringArgumentType.word()).suggests(new DitherModeSuggestionProvider())
+                                .then(argument("path", StringArgumentType.greedyString())
+                                        .executes(this::createMapFromFolder)
+                                )
+                        )
+                )
+                .then(literal("preview")
+                        .executes(this::openGuiOrHelp)
+                        .then(argument("path", StringArgumentType.greedyString())
+                                .executes(this::openPreview)
+                        )
+                )
+        );
     }
 
     private int openGuiOrHelp(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         CommandSourceStack source = context.getSource();
         ServerPlayer player = source.getPlayerOrException();
 
-        if (ServerPlayNetworking.canSend(player, OpenClientGuiPayload.TYPE)) {
-            ServerPlayNetworking.send(player, new OpenClientGuiPayload(
+        if (player.connection.hasChannel(OpenClientGuiPayload.TYPE)) {
+            PacketDistributor.sendToPlayer(player, new OpenClientGuiPayload(
                     "",
                     CONFIG.maxSize,
                     ServerImageFetchManager.clampedMaxUploadBytes()
@@ -156,7 +152,7 @@ public class Image2Map implements ModInitializer {
             return 1;
         }
 
-        source.sendSuccess(() -> Component.literal("Usage: /image2map create [width height] <floyd|atkinson|ordered|none> <url> or /image2map preview <url> (install Image2Map client mod for the visual GUI).")
+        source.sendSuccess(() -> Component.literal("Usage: /image2map create [width height] <floyd|atkinson|ordered|none> <url> (install Image2Map client mod for the visual preview & color GUI).")
                 .withStyle(ChatFormatting.YELLOW), false);
         return 1;
     }
@@ -166,61 +162,26 @@ public class Image2Map implements ModInitializer {
         ServerPlayer player = source.getPlayerOrException();
         String input = StringArgumentType.getString(context, "path");
 
-        if (CONFIG.preferClientFetch && isHttpUrl(input) && ServerPlayNetworking.canSend(player, OpenClientGuiPayload.TYPE)) {
-            ServerPlayNetworking.send(player, new OpenClientGuiPayload(
-                    input,
+        if (player.connection.hasChannel(OpenClientGuiPayload.TYPE)) {
+            String initialUrl = isHttpUrl(input) ? input : "";
+            PacketDistributor.sendToPlayer(player, new OpenClientGuiPayload(
+                    initialUrl,
                     CONFIG.maxSize,
                     ServerImageFetchManager.clampedMaxUploadBytes()
             ));
             return 1;
         }
 
-        CompletableFuture<BufferedImage> future = resolveImage(source, input, 0, 0);
-        if (future == null) {
-            return 0;
-        }
-
-        future.handleAsync((image, ex) -> {
-            Throwable unwrapped = unwrapException(ex);
-            if (unwrapped instanceof TimeoutException) {
-                source.sendSuccess(() -> Component.literal("Downloading or reading of the image took too long!"), false);
-                return null;
-            } else if (unwrapped != null) {
-                sendInvalidImageError(source, unwrapped);
-                return null;
-            }
-
-            if (image == null) {
-                source.sendSuccess(() -> Component.literal("That doesn't seem to be a valid image (unknown reason)!"), false);
-                return null;
-            }
-
-            if (SguiUtils.getCurrentGui(player) instanceof PreviewGui previewGui) {
-                previewGui.close();
-            }
-
-            var width = image.getWidth();
-            var height = image.getHeight();
-
-            if (height > CONFIG.maxSize || width > CONFIG.maxSize) {
-                var scaleDown = Math.min(CONFIG.maxSize / (double) height, CONFIG.maxSize / (double) width);
-                width = Math.max(1, (int) (width * scaleDown));
-                height = Math.max(1, (int) (height * scaleDown));
-            }
-
-            new PreviewGui(player, image, input, DitherMode.FLOYD, width, height);
-
-            return null;
-        }, source.getServer());
-
-        return 1;
+        source.sendFailure(Component.literal("Interactive preview requires the Image2Map client mod. Use /image2map create [width height] <floyd|atkinson|ordered|none> <url> instead."));
+        return 0;
     }
 
-    class DitherModeSuggestionProvider implements SuggestionProvider<CommandSourceStack> {
-
+    static class DitherModeSuggestionProvider implements SuggestionProvider<CommandSourceStack> {
         @Override
-        public CompletableFuture<Suggestions> getSuggestions(CommandContext<CommandSourceStack> context,
-                                                             SuggestionsBuilder builder) throws CommandSyntaxException {
+        public CompletableFuture<Suggestions> getSuggestions(
+                CommandContext<CommandSourceStack> context,
+                SuggestionsBuilder builder
+        ) {
             builder.suggest("floyd");
             builder.suggest("atkinson");
             builder.suggest("ordered");
@@ -228,7 +189,6 @@ public class Image2Map implements ModInitializer {
             builder.suggest("dither");
             return builder.buildFuture();
         }
-
     }
 
     public enum DitherMode {
@@ -277,7 +237,7 @@ public class Image2Map implements ModInitializer {
     ) {
         if (isHttpUrl(input)) {
             ServerPlayer player = source.getPlayer();
-            boolean clientSupported = player != null && ServerPlayNetworking.canSend(player, FetchImageRequestPayload.TYPE);
+            boolean clientSupported = player != null && player.connection.hasChannel(FetchImageRequestPayload.TYPE);
 
             if (CONFIG.preferClientFetch && clientSupported) {
                 source.sendSuccess(() -> Component.literal("Getting image from client..."), false);
@@ -332,7 +292,7 @@ public class Image2Map implements ModInitializer {
     private CompletableFuture<BufferedImage> getLocalImage(String input) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                var path = FabricLoader.getInstance().getGameDir().resolve(input);
+                var path = FMLPaths.GAMEDIR.get().resolve(input);
                 if (Files.exists(path)) {
                     try (var in = Files.newInputStream(path)) {
                         return ImageIO.read(in);
@@ -350,35 +310,35 @@ public class Image2Map implements ModInitializer {
         if (CONFIG.allowLocalFiles) {
             try {
                 var arr = new ArrayList<BufferedImage>();
-                var path = FabricLoader.getInstance().getGameDir().resolve(input);
+                var path = FMLPaths.GAMEDIR.get().resolve(input);
                 if (Files.exists(path) && Files.isDirectory(path)) {
                     Files.walkFileTree(path, new FileVisitor<Path>() {
                         @Override
-                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                             return FileVisitResult.CONTINUE;
                         }
 
                         @Override
-                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                            try {
-                                var x = ImageIO.read(Files.newInputStream(file));
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            try (var in = Files.newInputStream(file)) {
+                                var x = ImageIO.read(in);
                                 if (x != null) {
                                     arr.add(x);
                                 }
-                            }catch (Throwable e) {
-                                e.printStackTrace();
+                            } catch (Throwable e) {
+                                LOGGER.warn("Failed to read image from folder: {}", file, e);
                             }
 
                             return FileVisitResult.CONTINUE;
                         }
 
                         @Override
-                        public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
                             return FileVisitResult.CONTINUE;
                         }
 
                         @Override
-                        public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                        public FileVisitResult postVisitDirectory(Path dir, IOException exc) {
                             return FileVisitResult.CONTINUE;
                         }
                     });
@@ -464,10 +424,7 @@ public class Image2Map implements ModInitializer {
                 }
             }
 
-            int finalHeight = height;
-            int finalWidth = width;
-
-            renderAndGiveMap(source, player, image, mode, finalWidth, finalHeight, input);
+            renderAndGiveMap(source, player, image, mode, width, height, input);
             return null;
         }, source.getServer());
 
@@ -476,9 +433,7 @@ public class Image2Map implements ModInitializer {
 
     public static void handleClientGuiCreate(ServerPlayer player, CreateMapFromClientPayload payload) {
         CommandSourceStack source = player.createCommandSourceStack();
-        boolean hasUsePerm = FabricPermissionBridge.require(id("use"), PermissionLevel.byId(CONFIG.minPermLevel)).test(source);
-        boolean hasCreatePerm = FabricPermissionBridge.require(id("create"), true).test(source);
-        if (!hasUsePerm || !hasCreatePerm) {
+        if (!source.hasPermission(CONFIG.minPermLevel)) {
             source.sendFailure(Component.literal("You do not have permission to create maps."));
             return;
         }
@@ -536,7 +491,7 @@ public class Image2Map implements ModInitializer {
     private int createMapFromFolder(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         CommandSourceStack source = context.getSource();
 
-        Player player = source.getPlayer();
+        ServerPlayer player = source.getPlayerOrException();
         DitherMode mode;
         String modeStr = StringArgumentType.getString(context, "mode");
         try {
@@ -549,7 +504,7 @@ public class Image2Map implements ModInitializer {
 
         source.sendSuccess(() -> Component.literal("Getting image..."), false);
 
-        var list = new ArrayList<ItemStackTemplate>();
+        var list = new ArrayList<ItemStack>();
 
         for (var image : getImageFromFolder(input)) {
             int width;
@@ -567,7 +522,7 @@ public class Image2Map implements ModInitializer {
             int finalWidth = width;
 
             if (finalHeight > CONFIG.maxSize || finalWidth > CONFIG.maxSize) {
-                throw new SimpleCommandExceptionType(() -> "Map size exceeds maximum allowed (1024x1024), was " + finalWidth + "x" + finalHeight).create();
+                throw new SimpleCommandExceptionType(() -> "Map size exceeds maximum allowed (" + CONFIG.maxSize + "x" + CONFIG.maxSize + "), was " + finalWidth + "x" + finalHeight).create();
             }
             source.sendSuccess(() -> Component.literal("Converting into maps..."), false);
 
@@ -582,29 +537,34 @@ public class Image2Map implements ModInitializer {
         return 1;
     }
 
-    public static void giveToPlayer(Player player, List<ItemStackTemplate> items, String input, int width, int height) {
-        player.addItem(toSingleStack(items, input, width, height).create());
+    public static void giveToPlayer(Player player, List<ItemStack> items, String input, int width, int height) {
+        player.addItem(toSingleStack(items, input, width, height));
     }
 
-    public static ItemStackTemplate toSingleStack(List<ItemStackTemplate> items, String input, int width, int height) {
+    public static ItemStack toSingleStack(List<ItemStack> items, String input, int width, int height) {
         if (items.size() == 1) {
             return items.get(0);
         } else {
-            var bundle = DataComponentPatch.builder();
+            var bundle = new ItemStack(Items.BUNDLE);
             bundle.set(DataComponents.BUNDLE_CONTENTS, new BundleContents(items));
-            bundle.set(DataComponents.CUSTOM_DATA, CustomData.of(ImageData.CODEC.codec().encodeStart(NbtOps.INSTANCE,
-                    ImageData.ofBundle(Mth.ceil(width / 128d), Mth.ceil(height / 128d))).result().orElseThrow().asCompound().orElseThrow()));
-
+            bundle.set(DataComponents.CUSTOM_DATA, ImageData.ofBundle(Mth.ceil(width / 128d), Mth.ceil(height / 128d)).toCustomData());
             bundle.set(DataComponents.LORE, new ItemLore(List.of(Component.literal(input))));
             bundle.set(DataComponents.ITEM_NAME, Component.literal("Maps").withStyle(ChatFormatting.GOLD));
-
-            return new ItemStackTemplate(Items.BUNDLE, bundle.build());
+            return bundle;
         }
+    }
+
+    public static boolean isQuickPlaceBundle(ItemStack stack) {
+        if (!stack.is(Items.BUNDLE)) {
+            return false;
+        }
+        var bundleData = ImageData.readFrom(stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY));
+        return bundleData.isPresent() && bundleData.orElseThrow().quickPlace();
     }
 
     public static boolean clickItemFrame(Player player, InteractionHand hand, ItemFrame itemFrameEntity) {
         var stack = player.getItemInHand(hand);
-        var bundleData = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().read(ImageData.CODEC);
+        var bundleData = ImageData.readFrom(stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY));
 
         if (stack.is(Items.BUNDLE) && bundleData.isPresent() && bundleData.orElseThrow().quickPlace()) {
             var world = itemFrameEntity.level();
@@ -642,7 +602,8 @@ public class Image2Map implements ModInitializer {
                     mut.set(start);
                     mut.move(right, x);
                     mut.move(down, y);
-                    var entities = world.getEntitiesOfClass(ItemFrame.class, AABB.unitCubeFromLowerCorner(Vec3.atLowerCornerOf(mut)), (entity1) -> entity1.getDirection() == facing && entity1.blockPosition().equals(mut));
+                    var entities = world.getEntitiesOfClass(ItemFrame.class, AABB.unitCubeFromLowerCorner(Vec3.atLowerCornerOf(mut)),
+                            entity1 -> entity1.getDirection() == facing && entity1.blockPosition().equals(mut));
                     if (!entities.isEmpty()) {
                         frames[x + y * width] = entities.get(0);
                     }
@@ -650,12 +611,12 @@ public class Image2Map implements ModInitializer {
             }
 
             for (var map : stack.getOrDefault(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY).items()) {
-                var mapData = map.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().read(ImageData.CODEC);
+                var mapData = ImageData.readFrom(map.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY));
 
                 if (mapData.isPresent() && mapData.orElseThrow().isReal()) {
-                    var s = map.create();
+                    var s = map.copy();
                     var newData = mapData.orElseThrow().withDirection(right, down, facing);
-                    s.set(DataComponents.CUSTOM_DATA, CustomData.of(ImageData.CODEC.codec().encodeStart(NbtOps.INSTANCE, newData).result().orElseThrow().asCompound().orElseThrow()));
+                    s.set(DataComponents.CUSTOM_DATA, newData.toCustomData());
 
                     var frame = frames[mapData.orElseThrow().x() + mapData.orElseThrow().y() * width];
 
@@ -677,8 +638,7 @@ public class Image2Map implements ModInitializer {
 
     public static boolean destroyItemFrame(Entity player, ItemFrame itemFrameEntity) {
         var stack = itemFrameEntity.getItem();
-        var tag = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().read(ImageData.CODEC);
-
+        var tag = ImageData.readFrom(stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY));
 
         if (stack.getItem() == Items.FILLED_MAP && tag.isPresent() && tag.orElseThrow().right().isPresent()
                 && tag.orElseThrow().down().isPresent() && tag.orElseThrow().facing().isPresent()) {
@@ -707,13 +667,12 @@ public class Image2Map implements ModInitializer {
                     mut.move(right, x);
                     mut.move(down, y);
                     var entities = world.getEntitiesOfClass(ItemFrame.class, AABB.unitCubeFromLowerCorner(Vec3.atLowerCornerOf(mut)),
-                            (entity1) -> entity1.getDirection() == facing && entity1.blockPosition().equals(mut));
+                            entity1 -> entity1.getDirection() == facing && entity1.blockPosition().equals(mut));
                     if (!entities.isEmpty()) {
                         var frame = entities.get(0);
 
-                        // Only apply to frames that contain an image2map map
                         var frameStack = frame.getItem();
-                        tag = frameStack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().read(ImageData.CODEC);
+                        tag = ImageData.readFrom(frameStack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY));
 
                         if (frameStack.getItem() == Items.FILLED_MAP && tag.isPresent() && tag.orElseThrow().right().isPresent()
                                 && tag.orElseThrow().down().isPresent() && tag.orElseThrow().facing().isPresent()) {
@@ -748,7 +707,8 @@ public class Image2Map implements ModInitializer {
         }
         String finalMessage = message;
         source.sendSuccess(() -> Component.literal("The image isn't valid (hover for more info)!")
-                .setStyle(Style.EMPTY.withColor(ChatFormatting.RED).withHoverEvent(new HoverEvent.ShowText(Component.literal(finalMessage)))), false);
+                .setStyle(Style.EMPTY.withColor(ChatFormatting.RED)
+                        .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(finalMessage)))), false);
     }
 
     public static boolean isHttpUrl(String input) {

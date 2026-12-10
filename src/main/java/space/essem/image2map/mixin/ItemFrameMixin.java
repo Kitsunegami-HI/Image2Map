@@ -1,14 +1,11 @@
 package space.essem.image2map.mixin;
 
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -23,19 +20,24 @@ public class ItemFrameMixin {
     private boolean fixed;
 
     @Inject(method = "interact", at = @At("HEAD"), cancellable = true)
-    private void image2map$fillMaps(Player player, InteractionHand hand, Vec3 location, CallbackInfoReturnable<InteractionResult> cir) {
-        if (!this.fixed && Image2Map.clickItemFrame(player, hand, (ItemFrame) (Object) this)) {
-            cir.setReturnValue(InteractionResult.SUCCESS);
+    private void image2map$fillMaps(Player player, InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
+        var frame = (ItemFrame) (Object) this;
+        if (!this.fixed && Image2Map.isQuickPlaceBundle(player.getItemInHand(hand))) {
+            if (frame.level().isClientSide) {
+                cir.setReturnValue(InteractionResult.SUCCESS);
+            } else if (Image2Map.clickItemFrame(player, hand, frame)) {
+                cir.setReturnValue(InteractionResult.CONSUME);
+            }
         }
     }
 
-    @Inject(method = "dropItem(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Z)V", at = @At("HEAD"), cancellable = true)
-    private void image2map$destroyMaps(ServerLevel world, Entity entity, boolean dropSelf, CallbackInfo ci) {
+    @Inject(method = "dropItem(Lnet/minecraft/world/entity/Entity;Z)V", at = @At("HEAD"), cancellable = true)
+    private void image2map$destroyMaps(Entity entity, boolean dropSelf, CallbackInfo ci) {
         var frame = (ItemFrame) (Object) this;
 
-        if (!this.fixed && Image2Map.destroyItemFrame(entity, frame)) {
+        if (!this.fixed && !frame.level().isClientSide && Image2Map.destroyItemFrame(entity, frame)) {
             if (dropSelf) {
-                frame.spawnAtLocation(world, new ItemStack(Items.ITEM_FRAME));
+                frame.spawnAtLocation(Items.ITEM_FRAME);
             }
             ci.cancel();
         }

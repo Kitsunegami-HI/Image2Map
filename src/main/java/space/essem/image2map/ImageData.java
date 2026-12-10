@@ -3,8 +3,12 @@ package space.essem.image2map;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.Optional;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.world.item.component.CustomData;
+
+import java.util.Optional;
 
 public record ImageData(int x, int y, int width, int height, boolean quickPlace, Optional<Direction> right, Optional<Direction> down, Optional<Direction> facing) {
     public static final MapCodec<ImageData> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
@@ -19,7 +23,7 @@ public record ImageData(int x, int y, int width, int height, boolean quickPlace,
     ).apply(instance, ImageData::new));
 
     public static ImageData ofSimple(int x, int y, int width, int height) {
-        return new ImageData(x, y ,width, height, false, Optional.empty(), Optional.empty(), Optional.empty());
+        return new ImageData(x, y, width, height, false, Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     public ImageData withDirection(Direction right, Direction down, Direction facing) {
@@ -32,5 +36,22 @@ public record ImageData(int x, int y, int width, int height, boolean quickPlace,
 
     public boolean isReal() {
         return this.width != 0 && this.height != 0;
+    }
+
+    public CustomData toCustomData() {
+        CompoundTag tag = CODEC.codec()
+                .encodeStart(NbtOps.INSTANCE, this)
+                .result()
+                .filter(CompoundTag.class::isInstance)
+                .map(CompoundTag.class::cast)
+                .orElseThrow();
+        return CustomData.of(tag);
+    }
+
+    public static Optional<ImageData> readFrom(CustomData customData) {
+        if (customData == null || customData.isEmpty()) {
+            return Optional.empty();
+        }
+        return CODEC.codec().parse(NbtOps.INSTANCE, customData.copyTag()).result();
     }
 }
